@@ -1,0 +1,296 @@
+name: Build JUNAID AI Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Compile Android Debug APK (SDK 35)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect Android project folder (supports ZIP & subfolders)
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_DIR=""
+
+          if [ -f "android-app/settings.gradle.kts" ] || [ -f "android-app/settings.gradle" ]; then
+            APP_DIR="android-app"
+          elif [ -f "settings.gradle.kts" ] || [ -f "settings.gradle" ]; then
+            APP_DIR="."
+          else
+            FOUND="$(find . -maxdepth 4 -not -path './.git/*' \( -name 'settings.gradle.kts' -o -name 'settings.gradle' \) | head -n 1 || true)"
+            if [ -n "$FOUND" ]; then
+              APP_DIR="$(dirname "$FOUND")"
+              APP_DIR="${APP_DIR#./}"
+            fi
+          fi
+
+          # If Boss uploaded the ZIP directly to GitHub, auto-extract the newest valid Android ZIP
+          if [ -z "$APP_DIR" ]; then
+            rm -rf .extracted-android
+            mkdir -p .extracted-android
+            SELECTED_ZIP=""
+            while IFS= read -r -d '' entry; do
+              zipf="${entry#* }"
+              if unzip -Z1 "$zipf" 2>/dev/null | grep -E 'settings\.gradle(\.kts)?$' >/dev/null; then
+                SELECTED_ZIP="$zipf"
+                break
+              fi
+            done < <(find . -maxdepth 3 -not -path './.git/*' -type f -name '*.zip' -printf '%T@ %p\0' | sort -z -rn)
+
+            if [ -n "$SELECTED_ZIP" ]; then
+              echo "Found Android ZIP archive: $SELECTED_ZIP — extracting..."
+              unzip -q -o "$SELECTED_ZIP" -d .extracted-android
+              FOUND="$(find .extracted-android -maxdepth 4 \( -name 'settings.gradle.kts' -o -name 'settings.gradle' \) | head -n 1 || true)"
+              if [ -n "$FOUND" ]; then
+                APP_DIR="$(dirname "$FOUND")"
+              fi
+            fi
+          fi
+
+          if [ -z "$APP_DIR" ]; then
+            echo "::error::Could not find settings.gradle.kts or any Android ZIP containing it."
+            ls -la
+            exit 1
+          fi
+
+          if [ "$APP_DIR" = "." ]; then
+            APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          else
+            APK_PATH="$APP_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          fi
+
+          echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
+          echo "APK_PATH=$APK_PATH" >> "$GITHUB_ENV"
+          echo "Detected Android project at: $APP_DIR"
+          echo "Expected APK output at: $APK_PATH"
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK 35 & Build Tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            SDK_ROOT="$HOME/android-sdk"
+          fi
+          mkdir -p "$SDK_ROOT"
+
+          SDKMGR="$(command -v sdkmanager || find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          if [ -z "$SDKMGR" ]; then
+            echo "Downloading Google Android command-line tools..."
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdline-tools.zip
+            rm -rf /tmp/cmdline-extract
+            unzip -q -o /tmp/cmdline-tools.zip -d /tmp/cmdline-extract
+            mkdir -p "$SDK_ROOT/cmdline-tools/latest"
+            cp -r /tmp/cmdline-extract/cmdline-tools/* "$SDK_ROOT/cmdline-tools/latest/"
+            rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-extract
+            SDKMGR="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+            chmod +x "$SDKMGR"
+          fi
+
+          # Accept all Android SDK licenses
+          set +o pipefail
+          yes | "$SDKMGR" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
+
+          # Ensure required API 35 packages are installed
+          "$SDKMGR" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          echo "sdk.dir=$SDK_ROOT" > "$APP_DIR/local.properties"
+
+          echo "Android SDK ready at: $SDK_ROOT"
+          java -version
+
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+          cache-read-only: false
+
+      - name: Verify live character assets & manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          RES_DRAWABLE="$APP_DIR/app/src/main/res/drawable-nodpi"
+          mkdir -p "$RES_DRAWABLE"
+
+          for spec in \
+            "live_spirit_character.png|spirit-female.png|live_spirit_character*.jpg" \
+            "live_spirit_male.png|spirit-male.png|male_spirit_character*.jpg"; do
+            IFS='|' read -r asset alt_png alt_jpg <<< "$spec"
+            RES_CHAR="$RES_DRAWABLE/$asset"
+
+            if [ ! -s "$RES_CHAR" ]; then
+              # 1) Copy matching PNG from anywhere else in the checked-out repository
+              SRC_FOUND="$(find . -maxdepth 6 -not -path './.git/*' \( -name "$asset" -o -name "$alt_png" \) -type f -size +0c | head -n 1 || true)"
+              if [ -n "$SRC_FOUND" ]; then
+                echo "::warning::Recovered missing $asset from $SRC_FOUND"
+                cp "$SRC_FOUND" "$RES_CHAR"
+              else
+                # 2) Extract from any ZIP archive in the repo
+                ZIP_FOUND="$(find . -maxdepth 3 -not -path './.git/*' -type f -name '*.zip' | head -n 1 || true)"
+                if [ -n "$ZIP_FOUND" ]; then
+                  MATCH_IN_ZIP="$(unzip -Z1 "$ZIP_FOUND" 2>/dev/null | grep -E "(${asset}|${alt_png})$" | head -n 1 || true)"
+                  if [ -n "$MATCH_IN_ZIP" ]; then
+                    echo "::warning::Recovered missing $asset from $ZIP_FOUND ($MATCH_IN_ZIP)"
+                    unzip -p "$ZIP_FOUND" "$MATCH_IN_ZIP" > "$RES_CHAR"
+                  fi
+                fi
+              fi
+            fi
+
+            if [ ! -s "$RES_CHAR" ]; then
+              # 3) Convert matching source JPG (e.g. src/assets/images/) into PNG if present
+              JPG_FOUND="$(find . -maxdepth 6 -not -path './.git/*' -name "$alt_jpg" -type f -size +0c | head -n 1 || true)"
+              if [ -n "$JPG_FOUND" ]; then
+                echo "::warning::Converting missing $asset from $JPG_FOUND"
+                if python3 -c "from PIL import Image; Image.open('$JPG_FOUND').convert('RGBA').save('$RES_CHAR', 'PNG')" 2>/dev/null; then
+                  echo "Converted $asset via Pillow"
+                elif command -v convert >/dev/null 2>&1 && convert "$JPG_FOUND" "$RES_CHAR" 2>/dev/null; then
+                  echo "Converted $asset via ImageMagick"
+                else
+                  cp "$JPG_FOUND" "$RES_CHAR"
+                fi
+              fi
+            fi
+
+            if [ ! -s "$RES_CHAR" ]; then
+              echo "::error::Missing live character asset at $RES_CHAR — please push the latest code or upload JunaidAI-Android-Project.zip (including res/drawable-nodpi PNGs)."
+              ls -la "$RES_DRAWABLE" || true
+              exit 1
+            fi
+            ls -lh "$RES_CHAR"
+          done
+
+          # Also ensure adaptive launcher foreground exists if missing
+          LAUNCHER_FG="$RES_DRAWABLE/ic_launcher_foreground.png"
+          if [ ! -s "$LAUNCHER_FG" ]; then
+            FG_SRC="$(find . -maxdepth 6 -not -path './.git/*' \( -name 'ic_launcher_foreground.png' -o -name 'pwa-512x512.png' -o -name 'pwa-maskable-512x512.png' \) -type f -size +0c | head -n 1 || true)"
+            if [ -n "$FG_SRC" ]; then
+              echo "::warning::Recovered missing ic_launcher_foreground.png from $FG_SRC"
+              cp "$FG_SRC" "$LAUNCHER_FG"
+            fi
+          fi
+
+          ls -lh "$APP_DIR/app/src/main/AndroidManifest.xml"
+          AUTOFILL_KT="$APP_DIR/app/src/main/java/com/junaid/ai/autofill/JunaidAutofillService.kt"
+          if [ -f "$AUTOFILL_KT" ] && grep -q 'saveAutofillEntry(pkg, parsed.usernameText, parsed.passwordText)' "$AUTOFILL_KT"; then
+            echo "::warning::Older ZIP detected with mutable smart-cast in JunaidAutofillService.kt — applying compatibility fix before build."
+            python3 - "$AUTOFILL_KT" <<'PY'
+          import sys
+          p = sys.argv[1]
+          src = open(p, encoding='utf-8').read()
+          old = """        if (pkg.isNotBlank() && !parsed.usernameText.isNullOrBlank() && !parsed.passwordText.isNullOrBlank()) {
+                      SecureVault.getInstance(applicationContext).saveAutofillEntry(pkg, parsed.usernameText, parsed.passwordText)
+                  }"""
+          new = """        val username = parsed.usernameText
+                  val password = parsed.passwordText
+                  if (pkg.isNotBlank() && !username.isNullOrBlank() && !password.isNullOrBlank()) {
+                      SecureVault.getInstance(applicationContext).saveAutofillEntry(pkg, username, password)
+                  }"""
+          if old in src:
+              open(p, 'w', encoding='utf-8').write(src.replace(old, new, 1))
+          PY
+          fi
+          A11Y_KT="$APP_DIR/app/src/main/java/com/junaid/ai/automation/JunaidAccessibilityService.kt"
+          if [ -f "$A11Y_KT" ] && grep -q 'node.text.orEmpty()' "$A11Y_KT"; then
+            echo "::warning::Older ZIP detected with CharSequence.orEmpty() in JunaidAccessibilityService.kt — applying compatibility fix before build."
+            python3 - "$A11Y_KT" <<'PY'
+          import sys
+          p = sys.argv[1]
+          src = open(p, encoding='utf-8').read()
+          old = '${node.text.orEmpty()} ${node.hintText.orEmpty()} ${node.contentDescription.orEmpty()}'
+          new = '${node.text?.toString().orEmpty()} ${node.hintText?.toString().orEmpty()} ${node.contentDescription?.toString().orEmpty()}'
+          if old in src:
+              open(p, 'w', encoding='utf-8').write(src.replace(old, new))
+          PY
+          fi
+          CHAT_KT="$APP_DIR/app/src/main/java/com/junaid/ai/ui/screens/ChatAndModulesScreens.kt"
+          if [ -f "$CHAT_KT" ] && grep -q 'private fun ScreenTopBar(' "$CHAT_KT"; then
+            echo "::warning::Older ZIP detected with private ScreenTopBar — making internal before build."
+            sed -i 's/private fun ScreenTopBar(/internal fun ScreenTopBar(/' "$CHAT_KT"
+          fi
+
+      - name: Build Debug APK
+        working-directory: ${{ env.APP_DIR }}
+        shell: bash
+        env:
+          GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx3584m -Dfile.encoding=UTF-8
+        run: |
+          set -o pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+
+          if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
+            chmod +x ./gradlew
+            BUILD_CMD="./gradlew"
+          else
+            BUILD_CMD="gradle"
+          fi
+
+          echo "Using Gradle command: $BUILD_CMD"
+          if ! "$BUILD_CMD" assembleDebug --no-daemon --console=plain --stacktrace 2>&1 | tee /tmp/gradle-build.log; then
+            echo "=== FAILURE SUMMARY ==="
+            grep -nE "^(e: |FAILURE:|\* What went wrong:|> |Caused by:)" /tmp/gradle-build.log | head -n 60 || true
+            exit 1
+          fi
+
+      - name: Verify Debug APK & Write Summary
+        shell: bash
+        run: |
+          if [ ! -s "$APK_PATH" ]; then
+            echo "::error::APK missing or empty at $APK_PATH"
+            find "$APP_DIR/app/build/outputs" -maxdepth 4 2>/dev/null || true
+            exit 1
+          fi
+          APK_SIZE="$(ls -lh "$APK_PATH" | awk '{print $5}')"
+          APK_SHA="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          echo "Built APK: $APK_PATH ($APK_SIZE)"
+          {
+            echo "### JUNAID AI Android APK Built Successfully"
+            echo ""
+            echo "| Field | Value |"
+            echo "| :--- | :--- |"
+            echo "| Package | \`com.junaid.ai\` |"
+            echo "| Android SDK | API 35 (Min API 29 / Android 10+) |"
+            echo "| File | \`$APK_PATH\` |"
+            echo "| Size | \`$APK_SIZE\` |"
+            echo "| SHA-256 | \`$APK_SHA\` |"
+            echo ""
+            echo "Download **JunaidAI-debug-apk** from the **Artifacts** section below."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JunaidAI-debug-apk
+          path: ${{ env.APK_PATH }}
+          retention-days: 30
+          if-no-files-found: error

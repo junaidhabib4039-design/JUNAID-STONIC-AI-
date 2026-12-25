@@ -1,0 +1,4 @@
+-keep class com.junaid.ai.data.local.** { *; }
+-keep class com.junaid.ai.ai.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

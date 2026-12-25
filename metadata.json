@@ -1,0 +1,6 @@
+{
+  "name": "JUNAID AI",
+  "description": "Stonic-inspired mobile personal AI assistant powered by Gemini with glowing emerald orb, voice engine, vision, memory, reminders, and full Android Kotlin/Compose project.",
+  "requestFramePermissions": ["microphone", "camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">JUNAID AI</string>
+    <string name="accessibility_service_label">JUNAID AI Screen Automation</string>
+    <string name="accessibility_service_description">Allows JUNAID AI to read visible UI controls, tap buttons, type into ordinary fields, and scroll screens only when you explicitly request an action.</string>
+    <string name="autofill_service_label">JUNAID AI Secure Autofill</string>
+</resources>

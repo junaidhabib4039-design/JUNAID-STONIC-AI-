@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#040806" />
+  <circle cx="256" cy="256" r="196" fill="url(#aura)" />
+  <polygon points="152,72 360,72 440,152 440,360 360,440 152,440 72,360 72,152" stroke="#10B981" stroke-opacity="0.45" stroke-width="6" fill="#06140D" fill-opacity="0.65" />
+  <circle cx="256" cy="256" r="118" stroke="#34D399" stroke-width="10" stroke-opacity="0.85" />
+  <circle cx="256" cy="256" r="76" fill="url(#core)" />
+  <defs>
+    <radialGradient id="aura" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(256 256) rotate(90) scale(196)">
+      <stop stop-color="#10B981" stop-opacity="0.38" />
+      <stop offset="1" stop-color="#040806" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="core" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(256 256) rotate(90) scale(76)">
+      <stop stop-color="#A7F3D0" />
+      <stop offset="0.55" stop-color="#10B981" />
+      <stop offset="1" stop-color="#047857" />
+    </radialGradient>
+  </defs>
+</svg>

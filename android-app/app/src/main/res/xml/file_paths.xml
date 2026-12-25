@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="chat_captures" path="chat_captures/" />
+    <files-path name="chat_media" path="chat_media/" />
+</paths>
